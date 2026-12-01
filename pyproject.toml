@@ -21,14 +21,21 @@ dependencies = ["fastcore", "fastgws", "jupyasyncclient>=0.2.31"]
 Repository = "https://github.com/AnswerDotAI/fastcolab"
 Documentation = "https://AnswerDotAI.github.io/fastcolab/"
 
-[project.entry-points.nbdev]
-fastcolab = "fastcolab._modidx:d"
 
+[project.entry-points.fastship]
+fastcolab = "fastcolab._modidx:d"
 [tool.setuptools.dynamic]
 version = {attr = "fastcolab.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["fastcolab"]
 
-[tool.nbdev]
-to_meta = ["export"]
+[tool.fastship]
+to-meta = ["export"]
+math = "dollars"
+title = "fastcolab"
+site-url = "https://AnswerDotAI.github.io/fastcolab"
+description = "Convenient access to the colab API"
+open-graph = true
+twitter-card = true
+toc = true
