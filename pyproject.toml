@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastcolab"
-dynamic = ["version"]
 description = "Convenient access to the colab API"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +15,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
 ]
 dependencies = ["fastcore", "fastgws", "jupyasyncclient>=0.2.31"]
+version = "0.0.3"
 
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/fastcolab"
@@ -24,9 +24,6 @@ Documentation = "https://AnswerDotAI.github.io/fastcolab/"
 
 [project.entry-points.fastship]
 fastcolab = "fastcolab._modidx:d"
-[tool.setuptools.dynamic]
-version = {attr = "fastcolab.__version__"}
-
 [tool.setuptools.packages.find]
 include = ["fastcolab"]
 
