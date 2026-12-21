@@ -10,7 +10,7 @@ __all__ = ['COLAB_SCOPE', 'DRIVE_SCOPE', 'COLAB_V1BETA_URL', 'COLAB_V1_URL', 'PR
 
 # %% #6161958e
 import asyncio, base64, time, uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from fastcore.utils import *
@@ -126,7 +126,7 @@ class ColabRuntime:
         return f"`ColabRuntime({self.id})` ({s.get('variant')}, {s.get('accelerator')}, {s.get('shape')}), expires `{self.expire_time}`"
 
 # %% #ca44372c
-async def _wait_op(ops, op:dict, timeout:float=180, poll:float=2.0)->dict:
+async def _wait_op(ops, op:dict, timeout:float, poll:float=2.0)->dict:
     "Wait for a Colab `v1.operations` resource to finish and return its response payload."
     deadline = time.monotonic() + timeout
     while not op.get('done'):
@@ -188,17 +188,19 @@ async def refresh(self:ColabRuntime)->dict:
     return self.headers
 
 # %% #b2e41838
+def _out_text(o):
+    t = o.get('output_type')
+    if t == 'error': return '\n'.join(o.get('traceback', [])) or f"{o.get('ename')}: {o.get('evalue')}\n"
+    if t == 'stream': txt = o.get('text', '')
+    elif t in ('execute_result', 'display_data'): txt = o.get('data', {}).get('text/plain')
+    else: return ''
+    if txt is None: return ''
+    if isinstance(txt, list): txt = ''.join(txt)
+    return txt if t == 'stream' else txt+'\n'
+
 def outs_text(outs:list)->str:
     "Join stdout, stderr, execute_result text, and error tracebacks from nbformat outputs."
-    parts = []
-    for o in outs:
-        t = o.get('output_type')
-        if t == 'stream': parts.append(o.get('text', ''))
-        elif t in ('execute_result', 'display_data'):
-            txt = o.get('data', {}).get('text/plain')
-            if txt is not None: parts.append(f'{txt}\n')
-        elif t == 'error': parts.append('\n'.join(o.get('traceback', [])) or f"{o.get('ename')}: {o.get('evalue')}\n")
-    return ''.join(parts)
+    return ''.join(map(_out_text, outs))
 
 # %% #91de7cf5
 @patch
@@ -227,13 +229,10 @@ def files(self:ColabRuntime)->JupyAsyncFilesClient:
     "Return a `JupyAsyncFilesClient` for this runtime's Jupyter contents API."
     return JupyAsyncFilesClient(self.url, headers=self.headers)
 
-async def _ensure_parent_dirs(rt:ColabRuntime, remote_path:str):
-    parts = _clean_path(remote_path).split('/')[:-1]
-    fc, cur = rt.files(), ''
-    for p in parts:
-        cur = f'{cur}/{p}' if cur else p
-        if cur == 'content': continue
-        try: await fc.put(cur, type='directory')
+async def _ensure_parent_dirs(fc, remote_path:str):
+    for parent in reversed(PurePosixPath(remote_path).parents[:-1]):
+        if str(parent) == 'content': continue
+        try: await fc.put(str(parent), type='directory')
         except APIError as e:
             if e.status_code not in (400, 409): raise
 
@@ -247,9 +246,9 @@ async def upload(
 ):
     "Upload bytes, text, or a local file to `remote_path`, creating parent directories and chunking large files."
     rpath = _clean_path(remote_path)
-    await _ensure_parent_dirs(self, rpath)
-    data = src.read_bytes() if isinstance(src, Path) else (src.encode('utf-8') if isinstance(src, str) else bytes(src))
     fc = self.files()
+    await _ensure_parent_dirs(fc, rpath)
+    data = src.read_bytes() if isinstance(src, Path) else (src.encode('utf-8') if isinstance(src, str) else bytes(src))
     if len(data) <= chunk_size: return await fc.put(rpath, type='file', format='base64', content=base64.b64encode(data).decode('ascii'))
     n, res = (len(data) + chunk_size - 1) // chunk_size, None
     for i in range(n):
@@ -258,6 +257,12 @@ async def upload(
     return res
 
 # %% #787f84ff
+async def _proxy_get(rt, path, timeout, headers=None):
+    for attempt in range(2):
+        async with http_client(rt.url, headers=rt.headers, timeout=timeout) as hc: resp = await hc.get(path, headers=headers)
+        if resp.status_code != 404 or attempt: return resp
+        await rt.refresh()
+
 @patch
 async def download(
     self:ColabRuntime,
@@ -266,20 +271,12 @@ async def download(
     offset:int=0, # Byte offset for HTTP `Range` reads
 )->bytes|Path:
     "Download raw bytes from `/files/{remote_path}`, supporting HTTP `Range` offsets and automatic token refresh."
-    rpath = quote(_clean_path(remote_path), safe='/')
-    for attempt in range(2):
-        hdrs = dict(self.headers, Range=f'bytes={offset}-') if offset > 0 else dict(self.headers)
-        async with http_client(self.url, headers=hdrs, timeout=60.0) as hc: resp = await hc.get(f'/files/{rpath}')
-        if resp.status_code == 404 and attempt == 0:
-            await self.refresh()
-            continue
-        if resp.status_code == 416:
-            data = b''
-            break
-        if resp.status_code >= 400:
-            raise FileNotFoundError(remote_path) if resp.status_code == 404 else RuntimeError(f'GET /files/{rpath} failed: HTTP {resp.status_code}')
-        data = resp.content[offset:] if (offset > 0 and resp.status_code == 200) else resp.content
-        break
+    path = '/files/' + quote(_clean_path(remote_path), safe='/')
+    resp = await _proxy_get(self, path, 60, {'Range': f'bytes={offset}-'} if offset > 0 else {})
+    if resp.status_code == 404: raise FileNotFoundError(remote_path)
+    if resp.status_code == 416: data = b''
+    elif resp.status_code >= 400: raise RuntimeError(f'GET {path} failed: HTTP {resp.status_code}')
+    else: data = resp.content[offset:] if offset > 0 and resp.status_code == 200 else resp.content
     if local_path is None: return data
     p = Path(local_path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -304,7 +301,7 @@ def _esc_q(s:str)->str: return s.replace('\\', '\\\\').replace("'", "\\'")
 async def _drive_folder_id(
     drive, # `GWSApi('drive', ...)` client
     folder:str, # Folder name, slash-separated path (e.g. `'datasets/demo'`), or Drive folder ID
-    create:bool=False, # Create missing folders along the path?
+    create:bool, # Create missing folders along the path?
 )->str:
     "Resolve a Google Drive folder path or name to its Drive file ID."
     parent, parts = 'root', [p for p in folder.strip('/').split('/') if p]
@@ -333,14 +330,15 @@ async def from_drive(
     if drive is None: raise RuntimeError('Drive client is disabled; pass drive=True to Colab.connect()')
     fid = await _drive_folder_id(drive, folder, create=False)
     q = f"'{fid}' in parents and mimeType != '{_FOLDER_MIME}' and trashed = false"
-    entries = (await drive.files.list(q=q, fields='files(id, name, mimeType)', page_size=100)).get('files', [])
-    if names is not None: entries = [e for e in entries if e['name'] in set(names)]
     dest, uploaded = _clean_path(remote_dir).rstrip('/'), L()
-    for e in entries:
-        resp = await drive.files.get(file_id=e['id'], alt='media', raw_=True)
-        rpath = f"{dest}/{e['name']}"
-        await self.upload(resp.content, rpath)
-        uploaded.append(rpath)
+    if names is not None: names = set(names)
+    async for page in drive.files.list.pages(q=q, fields='nextPageToken,files(id, name)', page_size=100):
+        for e in page.get('files', []):
+            if names is not None and e['name'] not in names: continue
+            resp = await drive.files.get(file_id=e['id'], alt='media', raw_=True)
+            rpath = f"{dest}/{e['name']}"
+            await self.upload(resp.content, rpath)
+            uploaded.append(rpath)
     return uploaded
 
 # %% #9a4b3016
@@ -404,9 +402,8 @@ async def launch(
 )->ColabJob:
     "Submit `code` to a dedicated kernel, close the local WebSocket once busy, and return a `ColabJob`."
     log_rel, exit_rel = _clean_path(log), _clean_path(exit_file)
-    await _ensure_parent_dirs(self, log_rel)
-    await _ensure_parent_dirs(self, exit_rel)
     fc = self.files()
+    for p in (log_rel, exit_rel): await _ensure_parent_dirs(fc, p)
     for p in (log_rel, exit_rel):
         try: await fc.delete(p)
         except APIError: pass
@@ -434,15 +431,10 @@ async def status(self:ColabJob)->tuple[str, int|None]:
         rc = int((await self.rt.download(self.exit_file)).decode().strip())
         return ('done' if rc == 0 else 'failed'), rc
     except FileNotFoundError: pass
-    for attempt in range(2):
-        async with http_client(self.rt.url, headers=self.rt.headers, timeout=30.0) as hc: resp = await hc.get(f'/api/kernels/{self.kernel_id}')
-        if resp.status_code == 404 and attempt == 0:
-            await self.rt.refresh()
-            continue
-        if resp.status_code == 404: return 'gone', None
-        state = resp.json().get('execution_state', '')
-        return ('running' if state == 'busy' else (state or 'unknown')), None
-    return 'gone', None
+    resp = await _proxy_get(self.rt, f'/api/kernels/{self.kernel_id}', 30)
+    if resp.status_code == 404: return 'gone', None
+    state = resp.json().get('execution_state', '')
+    return ('running' if state == 'busy' else (state or 'unknown')), None
 
 # %% #67d03210
 @patch

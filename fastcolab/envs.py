@@ -14,6 +14,12 @@ from fastcore.utils import *
 from .core import *
 
 # %% #3836d2e8
+async def _exec_text(rt, code, timeout=None):
+    outs = await rt.exec(code, timeout=timeout)
+    txt = outs_text(outs)
+    if any(o.get('output_type') == 'error' for o in outs): raise RuntimeError(txt.strip())
+    return txt
+
 async def _run_cmd(
     rt:ColabRuntime, # Active Colab runtime
     args:list|str, # Command argv list (preferred) or shell command string
@@ -28,10 +34,7 @@ if _r.stdout: print(_r.stdout, end='')
 if _r.stderr: print(_r.stderr, end='')
 if _r.returncode: raise RuntimeError(f'exit {{_r.returncode}}')
 '''
-    outs = await rt.exec(code, timeout=timeout)
-    txt = outs_text(outs)
-    if any(o.get('output_type') == 'error' for o in outs): raise RuntimeError(txt.strip())
-    return txt
+    return await _exec_text(rt, code, timeout)
 
 # %% #80b0c7b4
 def compile_reqs(
@@ -50,36 +53,29 @@ def compile_reqs(
     return res.stdout.strip()
 
 # %% #29b6b840
-def _read_reqs(reqs:str|Path|None)->str|None:
-    if reqs is None: return None
-    return reqs.read_text() if isinstance(reqs, Path) else reqs
-
-async def _uv_install(rt:ColabRuntime, pkgs, reqs, target:str=None, no_deps:bool=False, quiet:bool=True, extra_args=None, timeout:float=300)->str:
-    pkg_list = [pkgs] if isinstance(pkgs, str) else list(pkgs or [])
-    req_txt = _read_reqs(reqs)
-    if not pkg_list and not req_txt: raise ValueError('Provide pkgs or reqs')
+async def _uv_install(rt, pkgs, reqs, no_deps, quiet, extra_args, timeout, target=None):
+    pkgs = [pkgs] if isinstance(pkgs, str) else list(pkgs or [])
+    if isinstance(reqs, Path): reqs = reqs.read_text()
+    if not pkgs and not reqs: raise ValueError('Provide pkgs or reqs')
     common = list(extra_args or []) + (['--no-deps'] if no_deps else []) + (['-q'] if quiet else [])
     tflags = ['--python', target] if target else ['--system']
     code = rf"""
-import os, shutil, subprocess, sys, tempfile
-pkgs, req_txt, common, tflags, target = {pkg_list!r}, {req_txt!r}, {common!r}, {tflags!r}, {target!r}
-req_path = None
-try:
-    if req_txt is not None:
-        fd, req_path = tempfile.mkstemp(prefix='fastcolab-reqs-', suffix='.txt')
-        with os.fdopen(fd, 'w') as f: f.write(req_txt + '\n')
-        common += ['-r', req_path]
-    cmd = (['uv', 'pip', 'install'] + tflags if shutil.which('uv') else [target or sys.executable, '-m', 'pip', 'install']) + common + pkgs
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.stdout: print(r.stdout, end='')
-    if r.stderr: print(r.stderr, end='')
-    if r.returncode: raise RuntimeError(f'install failed ({{r.returncode}})')
-finally:
-    if req_path and os.path.exists(req_path): os.remove(req_path)
+import contextlib, shutil, subprocess, sys, tempfile
+cmd = ['uv', 'pip', 'install'] + {tflags!r} if shutil.which('uv') else [{target!r} or sys.executable, '-m', 'pip', 'install']
+cmd += {common!r}
+reqs = {reqs!r}
+with contextlib.ExitStack() as files:
+    if reqs is not None:
+        f = files.enter_context(tempfile.NamedTemporaryFile('w', suffix='.txt'))
+        f.write(reqs + '\n')
+        f.flush()
+        cmd += ['-r', f.name]
+    r = subprocess.run(cmd + {pkgs!r}, capture_output=True, text=True)
+if r.stdout: print(r.stdout, end='')
+if r.stderr: print(r.stderr, end='')
+if r.returncode: raise RuntimeError(f'install failed ({{r.returncode}})')
 """
-    outs = await rt.exec(code, timeout=timeout)
-    if any(o.get('output_type') == 'error' for o in outs): raise RuntimeError(outs_text(outs).strip())
-    return outs_text(outs)
+    return await _exec_text(rt, code, timeout)
 
 @patch
 async def install(
@@ -92,7 +88,7 @@ async def install(
     timeout:float=300, # Command timeout in seconds
 )->str:
     "Install packages or locked requirements into Colab's system Python using `uv`."
-    return await _uv_install(self, pkgs, reqs, no_deps=no_deps, quiet=quiet, extra_args=extra_args, timeout=timeout)
+    return await _uv_install(self, pkgs, reqs, no_deps, quiet, extra_args, timeout)
 
 # %% #49c04c6b
 @patch
@@ -112,8 +108,7 @@ async def create_venv(
     if system_site_packages: vcmd.append('--system-site-packages')
     if quiet: vcmd.append('-q')
     await _run_cmd(self, vcmd, timeout=timeout)
-    if pkgs or reqs:
-        await _uv_install(self, pkgs, reqs, target=f'{path}/bin/python', no_deps=no_deps, quiet=quiet, extra_args=extra_args, timeout=timeout)
+    if pkgs or reqs: await _uv_install(self, pkgs, reqs, no_deps, quiet, extra_args, timeout, target=f'{path}/bin/python')
     return path
 
 # %% #673ede73
@@ -140,9 +135,7 @@ if not sites: raise FileNotFoundError('No site-packages found under ' + {venv_di
 if sites[0] not in sys.path: sys.path.insert(0, sites[0])
 sites[0]
 '''
-    outs = await self.exec(code)
-    if any(o.get('output_type') == 'error' for o in outs): raise RuntimeError(outs_text(outs).strip())
-    return outs_text(outs).strip().strip("'\"")
+    return (await _exec_text(self, code)).strip().strip("'\"")
 
 # %% #113880bf
 def _tar_flags(archive:str)->list: return ['--zstd'] if str(archive).endswith('.zst') else ['-z']

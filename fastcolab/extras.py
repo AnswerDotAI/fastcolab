@@ -25,24 +25,6 @@ TUNNEL_BASE = 'https://colab.research.google.com'
 _XSSI_PREFIX = ")]}'\n"
 _CLIENT_AGENT = 'colab-cli'
 
-async def _tunnel_get(
-    creds, # `google-auth` credentials with `colaboratory` and `userinfo.email` scopes
-    path:str, # Path beneath `/tun/m/`, such as `'ccu-info'`
-    params:dict=None, # Extra query parameters
-    timeout:float=30, # Request timeout in seconds
-)->dict:
-    "Send an authenticated GET request to Colab's `/tun/m/` backend and return parsed JSON."
-    if creds is None: raise ValueError('Colab client has no credentials attached')
-    if not creds.valid: await refresh_creds(creds)
-    hdrs = {'Authorization': f'Bearer {creds.token}', 'Accept': 'application/json', 'X-Colab-Client-Agent': _CLIENT_AGENT}
-    q = {'authuser': '0', **(params or {})}
-    async with http_client(TUNNEL_BASE, headers=hdrs, timeout=timeout) as hc: r = await hc.get(f'/tun/m/{path.lstrip("/")}', params=q)
-    if r.status_code in (401, 403):
-        raise PermissionError(f'/tun/m/{path} rejected credentials ({r.status_code}); re-authorize with `gclientid-auth <email> --preset colab` to include `userinfo.email`')
-    r.raise_for_status()
-    txt = r.text[len(_XSSI_PREFIX):] if r.text.startswith(_XSSI_PREFIX) else r.text
-    return json.loads(txt) if txt.strip() else {}
-
 # %% #eeac54f7
 class ColabUsage(AttrDict):
     "Account-level Colab compute unit balance, hourly burn rate, and eligible hardware."
@@ -65,7 +47,15 @@ class ColabUsage(AttrDict):
 @patch
 async def usage(self:Colab)->ColabUsage:
     "Fetch live compute unit balance, hourly burn rate, and eligible accelerators from `/tun/m/ccu-info`."
-    return ColabUsage(await _tunnel_get(self.creds, 'ccu-info'))
+    if self.creds is None: raise ValueError('Colab client has no credentials attached')
+    if not self.creds.valid: self.creds = await refresh_creds(self.creds)
+    headers = {'Authorization': f'Bearer {self.creds.token}', 'Accept': 'application/json', 'X-Colab-Client-Agent': _CLIENT_AGENT}
+    async with http_client(TUNNEL_BASE, headers=headers, timeout=30) as hc: r = await hc.get('/tun/m/ccu-info', params={'authuser':'0'})
+    if r.status_code in (401, 403):
+        raise PermissionError(f'/tun/m/ccu-info rejected credentials ({r.status_code}); re-authorize with `gclientid-auth <email> --preset colab` to include `userinfo.email`')
+    r.raise_for_status()
+    txt = r.text.removeprefix(_XSSI_PREFIX)
+    return ColabUsage(json.loads(txt) if txt.strip() else {})
 
 # %% #5313cca1
 def _jwt_payload(token:str)->dict:
@@ -107,28 +97,29 @@ def colab_ssh(
 )->str:
     "Register `rt` with `jac-ssh` and add a `Host` entry to `~/.ssh/config` if missing."
     url = colab_ws_url(rt.url, rt.token) if rt is not None else None
-    hdrs = {'X-Colab-Client-Agent': 'colab-cli'} if rt is not None else None
+    hdrs = {'X-Colab-Client-Agent': _CLIENT_AGENT} if rt is not None else None
     meta = dict(endpoint=rt.endpoint, expire_time=rt.expire_time) if rt is not None else None
     return setup_ssh(host, url, user='root', identity=identity, headers=hdrs,
         ssh_config=ssh_config, store=store, replace=replace, meta=meta)
 
 @patch
-@delegates(colab_ssh)
+@delegates(colab_ssh, but='rt')
 def ssh(self:ColabRuntime, **kwargs)->str:
     "Register this runtime for SSH and ensure `Host <host>` exists in `~/.ssh/config`."
     return colab_ssh(self, **kwargs)
 
 # %% #eb143937
-async def _exec_json(rt:ColabRuntime, body:str, timeout:float=None)->AttrDict:
-    "Run remote Python `body` that assigns `_res` (JSON-serializable) and parse it back."
-    tag = f'__FC_{uuid.uuid4().hex}__'
-    code = f'{body}\nimport json as _fc_j\nprint({tag!r} + _fc_j.dumps(_res) + {tag!r})\n'
+async def _exec_json(rt:ColabRuntime, body:str, timeout:float=None, check:bool=True):
+    "Return the remote `_res` dict separately from the cell's regular outputs."
+    code = body + r"""
+from IPython.display import display as _fc_display
+_fc_display({'application/json': _res}, raw=True)
+"""
     outs = await rt.exec(code, timeout=timeout)
-    txt = outs_text(outs)
-    if any(o.get('output_type') == 'error' for o in outs): raise RuntimeError(txt.strip())
-    parts = txt.split(tag)
-    if len(parts) < 3: raise RuntimeError(f'Missing response marker in remote output: {txt[:300]}')
-    return AttrDict(json.loads(parts[-2]))
+    if any(o.get('output_type') == 'error' for o in outs):
+        if check: raise RuntimeError(outs_text(outs).strip())
+        return None, outs
+    return AttrDict(outs.pop()['data']['application/json']), outs
 
 @patch
 async def sh(
@@ -146,7 +137,7 @@ _env = {{**os.environ, **{dict(env or {})!r}}} if {bool(env)} else None
 _r = subprocess.run({cmd!r}, shell={isinstance(cmd, str)}, cwd={cwd!r}, env=_env, capture_output=True, text=True)
 _res = dict(returncode=_r.returncode, stdout=_r.stdout, stderr=_r.stderr)
 '''
-    res = await _exec_json(self, body, timeout=timeout)
+    res,_ = await _exec_json(self, body, timeout=timeout)
     if check and res.returncode: raise RuntimeError(f'Command failed ({res.returncode}):\n{res.stderr or res.stdout}'.strip())
     return res
 
@@ -177,14 +168,15 @@ _res = dict(python=platform.python_version(), host=socket.gethostname(), cpus=os
     ram_gb=ram_tot, ram_avail_gb=ram_avail,
     disk_gb=round(disk.total / 1e9, 1), disk_free_gb=round(disk.free / 1e9, 1), gpus=gpus, tpu=tpu)
 '''
-    return await _exec_json(self, body)
+    res,_ = await _exec_json(self, body)
+    return res
 
 # %% #7fe1f8b3
 DEFAULT_EXCLUDES = ('.git', '__pycache__', '.venv', '.ipynb_checkpoints', 'node_modules', '.DS_Store', '*.pyc')
 
 def _excluded(rel_parts:tuple, patterns:tuple)->bool: return any(fnmatch.fnmatch(part, pat) for part in rel_parts for pat in patterns)
 
-def _pack_local_dir(local_dir:Path, exclude:tuple=DEFAULT_EXCLUDES)->bytes:
+def _pack_local_dir(local_dir:str|Path, exclude:tuple)->bytes:
     "Pack `local_dir` into an in-memory `.tar.gz`, skipping names matching `exclude`."
     root, buf = Path(local_dir).resolve(), io.BytesIO()
     if not root.is_dir(): raise NotADirectoryError(root)
@@ -205,7 +197,7 @@ async def upload_dir(
     timeout:float=300, # Extraction timeout in seconds
 )->str:
     "Archive `local_dir` into a `.tar.gz`, upload it once, and extract it into `remote_dir`."
-    data = _pack_local_dir(Path(local_dir), exclude=exclude)
+    data = _pack_local_dir(local_dir, exclude)
     tmp = f'/tmp/fc-up-{uuid.uuid4().hex}.tar.gz'
     await self.upload(data, tmp)
     body = rf'''
@@ -256,23 +248,19 @@ _res = dict(size=os.path.getsize(tmp))
     return dst
 
 # %% #9aff8268
-def _strip_shebang(src:str)->str:
-    return src.split('\n', 1)[1] if src.startswith('#!') and '\n' in src else ('' if src.startswith('#!') else src)
-
-def _script_payload(src:str, name:str, tag:str, args:list=None, env:dict=None)->str:
+def _script_payload(src:str, name:str, args:list, env:dict)->str:
     "Wrap Python script source so `__file__`, `sys.argv`, `os.environ`, and `SystemExit` behave like CLI execution."
-    body = _strip_shebang(src)
     argv = [name, *(str(a) for a in (args or []))]
     return rf'''
-import json as _fc_j, os as _fc_os, sys as _fc_sys
-_fc_old_argv = _fc_sys.argv[:]
-_fc_old_env = {{k: _fc_os.environ.get(k) for k in {list((env or {}).keys())!r}}}
+import os as _fc_os, sys as _fc_sys
+_fc_old_argv = _fc_sys.argv
+_fc_old_env = {{k: _fc_os.environ.get(k) for k in {list(env or {})!r}}}
 _fc_rc = 0
 try:
     _fc_sys.argv = {argv!r}
     for _k, _v in {dict(env or {})!r}.items(): _fc_os.environ[_k] = str(_v)
     _fc_ns = {{'__name__': '__main__', '__file__': {name!r}}}
-    exec(compile({body!r}, {name!r}, 'exec'), _fc_ns)
+    exec(compile({src!r}, {name!r}, 'exec'), _fc_ns)
 except SystemExit as _e:
     if _e.code is None: _fc_rc = 0
     elif isinstance(_e.code, int): _fc_rc = _e.code
@@ -284,7 +272,7 @@ finally:
     for _k, _v in _fc_old_env.items():
         if _v is None: _fc_os.environ.pop(_k, None)
         else: _fc_os.environ[_k] = _v
-print({tag!r} + _fc_j.dumps(dict(returncode=_fc_rc)) + {tag!r})
+_res = dict(returncode=_fc_rc)
 '''
 
 @patch
@@ -298,19 +286,10 @@ async def run_script(
 )->AttrDict:
     "Run a local Python script on this runtime and return `AttrDict(returncode, text, outputs)`."
     p = Path(script)
-    tag = f'__FC_EXIT_{uuid.uuid4().hex}__'
-    outs = await self.exec(_script_payload(p.read_text(), p.name, tag, args=args, env=env), timeout=timeout)
+    res, outs = await _exec_json(self, _script_payload(p.read_text(), p.name, args, env), timeout, check)
     raw = outs_text(outs)
-    if any(o.get('output_type') == 'error' for o in outs):
-        if check: raise RuntimeError(raw.strip())
-        return AttrDict(returncode=1, text=raw, outputs=outs)
-    parts = raw.split(tag)
-    rc = json.loads(parts[-2])['returncode'] if len(parts) >= 3 else 0
-    clean = (parts[0] + parts[-1]).rstrip('\n') if len(parts) >= 3 else raw.rstrip('\n')
-    for o in outs:
-        if o.get('output_type') == 'stream' and tag in o.get('text', ''):
-            ps = o['text'].split(tag)
-            o['text'] = ps[0] + ps[-1].lstrip('\n')
+    if res is None: return AttrDict(returncode=1, text=raw, outputs=outs)
+    rc, clean = res.returncode, raw.rstrip('\n')
     if check and rc: raise RuntimeError(f'{p.name} exited with code {rc}:\n{clean}'.strip())
     return AttrDict(returncode=rc, text=clean, outputs=outs)
 
