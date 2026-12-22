@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.4
+
+### New Features
+
+- Run shell commands with stdin and choose the Python interpreter for Colab installs ([#5](https://github.com/AnswerDotAI/fastcolab/pull/5)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.3
 
 ### Bug Fixes
