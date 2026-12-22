@@ -1,4 +1,4 @@
-"""Async Python client for Google Colab runtimes, kernels, files, and Drive transfers
+"""Async Python client for Google Colab runtimes, kernels, shell commands, files, and Drive transfers
 
 Docs: https://AnswerDotAI.github.io/fastcolab/core.md"""
 
@@ -222,6 +222,41 @@ async def exec(
     "Execute `code` on `rt`'s persistent kernel and return nbformat outputs."
     if self._kc is None or not self._kc.channels_running: self._kc = await self.kernel()
     return await self._kc.exec_outs(code, timeout=timeout)
+
+# %% #eb143937
+@patch
+async def _exec_json(self:ColabRuntime, body:str, timeout:float=None, check:bool=True):
+    "Return the remote `_res` dict separately from the cell's regular outputs."
+    code = body + r"""
+from IPython.display import display as _fc_display
+_fc_display({'application/json': _res}, raw=True)
+"""
+    outs = await self.exec(code, timeout=timeout)
+    if any(o.get('output_type') == 'error' for o in outs):
+        if check: raise RuntimeError(outs_text(outs).strip())
+        return None, outs
+    return AttrDict(outs.pop()['data']['application/json']), outs
+
+@patch
+async def sh(
+    self:ColabRuntime,
+    cmd:str|list, # Shell command string (`shell=True`) or argv list (`shell=False`)
+    cwd:str=None, # Working directory on the runtime
+    env:dict=None, # Extra environment variables merged with the runtime environment
+    check:bool=True, # Raise `RuntimeError` when the command exits non-zero?
+    timeout:float=None, # Execution timeout in seconds
+    input:str=None, # Text to send to the command's standard input
+)->AttrDict:
+    "Run a shell command on the runtime and return `AttrDict(returncode, stdout, stderr)`."
+    body = rf'''
+import os, subprocess
+_env = {{**os.environ, **{dict(env or {})!r}}} if {bool(env)} else None
+_r = subprocess.run({cmd!r}, shell={isinstance(cmd, str)}, cwd={cwd!r}, env=_env, input={input!r}, capture_output=True, text=True)
+_res = dict(returncode=_r.returncode, stdout=_r.stdout, stderr=_r.stderr)
+'''
+    res,_ = await self._exec_json(body, timeout=timeout)
+    if check and res.returncode: raise RuntimeError(f'Command failed ({res.returncode}):\n{res.stderr or res.stdout}'.strip())
+    return res
 
 # %% #4eca3914
 @patch

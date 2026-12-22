@@ -1,4 +1,4 @@
-"""Account credit balance, browser attach links, SSH setup, shell commands, directory sync, and one-shot runners for Colab
+"""Account credit balance, browser attach links, SSH setup, hardware inspection, directory sync, and one-shot runners for Colab
 
 Docs: https://AnswerDotAI.github.io/fastcolab/extras.md"""
 
@@ -108,39 +108,6 @@ def ssh(self:ColabRuntime, **kwargs)->str:
     "Register this runtime for SSH and ensure `Host <host>` exists in `~/.ssh/config`."
     return colab_ssh(self, **kwargs)
 
-# %% #eb143937
-async def _exec_json(rt:ColabRuntime, body:str, timeout:float=None, check:bool=True):
-    "Return the remote `_res` dict separately from the cell's regular outputs."
-    code = body + r"""
-from IPython.display import display as _fc_display
-_fc_display({'application/json': _res}, raw=True)
-"""
-    outs = await rt.exec(code, timeout=timeout)
-    if any(o.get('output_type') == 'error' for o in outs):
-        if check: raise RuntimeError(outs_text(outs).strip())
-        return None, outs
-    return AttrDict(outs.pop()['data']['application/json']), outs
-
-@patch
-async def sh(
-    self:ColabRuntime,
-    cmd:str|list, # Shell command string (`shell=True`) or argv list (`shell=False`)
-    cwd:str=None, # Working directory on the runtime
-    env:dict=None, # Extra environment variables merged with the runtime environment
-    check:bool=True, # Raise `RuntimeError` when the command exits non-zero?
-    timeout:float=None, # Execution timeout in seconds
-)->AttrDict:
-    "Run a shell command on the runtime and return `AttrDict(returncode, stdout, stderr)`."
-    body = rf'''
-import os, subprocess
-_env = {{**os.environ, **{dict(env or {})!r}}} if {bool(env)} else None
-_r = subprocess.run({cmd!r}, shell={isinstance(cmd, str)}, cwd={cwd!r}, env=_env, capture_output=True, text=True)
-_res = dict(returncode=_r.returncode, stdout=_r.stdout, stderr=_r.stderr)
-'''
-    res,_ = await _exec_json(self, body, timeout=timeout)
-    if check and res.returncode: raise RuntimeError(f'Command failed ({res.returncode}):\n{res.stderr or res.stdout}'.strip())
-    return res
-
 # %% #5cbe57be
 @patch
 async def sys_info(self:ColabRuntime)->AttrDict:
@@ -168,7 +135,7 @@ _res = dict(python=platform.python_version(), host=socket.gethostname(), cpus=os
     ram_gb=ram_tot, ram_avail_gb=ram_avail,
     disk_gb=round(disk.total / 1e9, 1), disk_free_gb=round(disk.free / 1e9, 1), gpus=gpus, tpu=tpu)
 '''
-    res,_ = await _exec_json(self, body)
+    res,_ = await self._exec_json(body)
     return res
 
 # %% #7fe1f8b3
@@ -211,7 +178,7 @@ try:
 finally:
     if os.path.exists(tmp): os.remove(tmp)
 '''
-    await _exec_json(self, body, timeout=timeout)
+    await self._exec_json(body, timeout=timeout)
     return remote_dir
 
 # %% #49c979d8
@@ -239,7 +206,7 @@ with tarfile.open(tmp, 'w:gz') as tf:
 _res = dict(size=os.path.getsize(tmp))
 '''
     try:
-        await _exec_json(self, body, timeout=timeout)
+        await self._exec_json(body, timeout=timeout)
         raw = await self.download(tmp)
     finally: await self.sh(['rm', '-f', tmp], check=False)
     dst = Path(local_dir)
@@ -286,7 +253,7 @@ async def run_script(
 )->AttrDict:
     "Run a local Python script on this runtime and return `AttrDict(returncode, text, outputs)`."
     p = Path(script)
-    res, outs = await _exec_json(self, _script_payload(p.read_text(), p.name, args, env), timeout, check)
+    res, outs = await self._exec_json(_script_payload(p.read_text(), p.name, args, env), timeout, check)
     raw = outs_text(outs)
     if res is None: return AttrDict(returncode=1, text=raw, outputs=outs)
     rc, clean = res.returncode, raw.rstrip('\n')
