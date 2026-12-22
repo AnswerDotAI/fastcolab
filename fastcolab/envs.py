@@ -13,29 +13,6 @@ from pathlib import Path
 from fastcore.utils import *
 from .core import *
 
-# %% #3836d2e8
-async def _exec_text(rt, code, timeout=None):
-    outs = await rt.exec(code, timeout=timeout)
-    txt = outs_text(outs)
-    if any(o.get('output_type') == 'error' for o in outs): raise RuntimeError(txt.strip())
-    return txt
-
-async def _run_cmd(
-    rt:ColabRuntime, # Active Colab runtime
-    args:list|str, # Command argv list (preferred) or shell command string
-    timeout:float=None, # Execution timeout in seconds
-)->str:
-    "Run a command on `rt` and return combined output, raising `RuntimeError` on non-zero exit."
-    shell = isinstance(args, str)
-    code = f'''
-import subprocess
-_r = subprocess.run({args!r}, shell={shell!r}, capture_output=True, text=True)
-if _r.stdout: print(_r.stdout, end='')
-if _r.stderr: print(_r.stderr, end='')
-if _r.returncode: raise RuntimeError(f'exit {{_r.returncode}}')
-'''
-    return await _exec_text(rt, code, timeout)
-
 # %% #80b0c7b4
 def compile_reqs(
     pkgs:str|list|Path, # Package spec(s), newline-separated specs, or path to a requirements/pyproject file
@@ -53,29 +30,10 @@ def compile_reqs(
     return res.stdout.strip()
 
 # %% #29b6b840
-async def _uv_install(rt, pkgs, reqs, no_deps, quiet, extra_args, timeout, target=None):
-    pkgs = [pkgs] if isinstance(pkgs, str) else list(pkgs or [])
-    if isinstance(reqs, Path): reqs = reqs.read_text()
-    if not pkgs and not reqs: raise ValueError('Provide pkgs or reqs')
-    common = list(extra_args or []) + (['--no-deps'] if no_deps else []) + (['-q'] if quiet else [])
-    tflags = ['--python', target] if target else ['--system']
-    code = rf"""
-import contextlib, shutil, subprocess, sys, tempfile
-cmd = ['uv', 'pip', 'install'] + {tflags!r} if shutil.which('uv') else [{target!r} or sys.executable, '-m', 'pip', 'install']
-cmd += {common!r}
-reqs = {reqs!r}
-with contextlib.ExitStack() as files:
-    if reqs is not None:
-        f = files.enter_context(tempfile.NamedTemporaryFile('w', suffix='.txt'))
-        f.write(reqs + '\n')
-        f.flush()
-        cmd += ['-r', f.name]
-    r = subprocess.run(cmd + {pkgs!r}, capture_output=True, text=True)
-if r.stdout: print(r.stdout, end='')
-if r.stderr: print(r.stderr, end='')
-if r.returncode: raise RuntimeError(f'install failed ({{r.returncode}})')
-"""
-    return await _exec_text(rt, code, timeout)
+async def _python_tools(rt, timeout):
+    tools,_ = await rt._exec_json(r'''import shutil, sys
+_res = dict(uv=shutil.which('uv'), python=sys.executable)''', timeout)
+    return tools
 
 @patch
 async def install(
@@ -86,9 +44,21 @@ async def install(
     quiet:bool=True, # Pass `-q` to keep output compact?
     extra_args:list=None, # Additional flags passed to `uv pip install`
     timeout:float=300, # Command timeout in seconds
+    *, python:str=None, # Remote Python executable (defaults to the kernel's interpreter)
 )->str:
-    "Install packages or locked requirements into Colab's system Python using `uv`."
-    return await _uv_install(self, pkgs, reqs, no_deps, quiet, extra_args, timeout)
+    "Install packages or locked requirements into the active kernel or a virtual environment."
+    pkgs = listify(pkgs)
+    if isinstance(reqs, Path): reqs = reqs.read_text()
+    if not pkgs and not reqs: raise ValueError('Provide pkgs or reqs')
+    tools = await _python_tools(self, timeout)
+    python = python or tools.python
+    cmd = [tools.uv, 'pip', 'install', '--python', python] if tools.uv else [python, '-m', 'pip', 'install']
+    if extra_args: cmd.extend(extra_args)
+    if no_deps: cmd.append('--no-deps')
+    if quiet: cmd.append('-q')
+    if reqs: cmd.extend(['-r', '-' if tools.uv else '/dev/stdin'])
+    res = await self.sh(cmd + pkgs, input=reqs, timeout=timeout)
+    return res.stdout + res.stderr
 
 # %% #49c04c6b
 @patch
@@ -104,11 +74,11 @@ async def create_venv(
     timeout:float=600, # Command timeout in seconds
 )->str:
     "Create an isolated virtual environment on `rt` with `uv` and install packages into it."
-    vcmd = ['uv', 'venv', path, '--clear']
+    vcmd = ['uv', 'venv', path, '--clear', '--python', (await _python_tools(self, timeout)).python]
     if system_site_packages: vcmd.append('--system-site-packages')
     if quiet: vcmd.append('-q')
-    await _run_cmd(self, vcmd, timeout=timeout)
-    if pkgs or reqs: await _uv_install(self, pkgs, reqs, no_deps, quiet, extra_args, timeout, target=f'{path}/bin/python')
+    await self.sh(vcmd, timeout=timeout)
+    if pkgs or reqs: await self.install(pkgs, reqs, no_deps, quiet, extra_args, timeout, python=f'{path}/bin/python')
     return path
 
 # %% #673ede73
@@ -120,7 +90,8 @@ async def venv_exec(
     timeout:float=None, # Execution timeout in seconds
 )->str:
     "Run Python `code` using `{venv_dir}/bin/python` for complete isolation from Colab's base packages."
-    return await _run_cmd(self, [f'{venv_dir}/bin/python', '-c', code], timeout=timeout)
+    res = await self.sh([f'{venv_dir}/bin/python', '-c', code], timeout=timeout)
+    return res.stdout + res.stderr
 
 @patch
 async def activate_venv(
@@ -128,14 +99,15 @@ async def activate_venv(
     venv_dir:str='/content/env', # Path to the virtual environment on the runtime
 )->str:
     "Prepend `{venv_dir}`'s `site-packages` onto `sys.path` inside the active Jupyter kernel."
-    code = f'''
-import glob, sys
-sites = sorted(glob.glob({f'{venv_dir}/lib/python*/site-packages'!r}))
-if not sites: raise FileNotFoundError('No site-packages found under ' + {venv_dir!r})
-if sites[0] not in sys.path: sys.path.insert(0, sites[0])
-sites[0]
+    code = rf'''
+import os, site, sys
+_sites = [p for p in site.getsitepackages([{venv_dir!r}]) if os.path.isdir(p)]
+if not _sites: raise FileNotFoundError('No site-packages for the kernel Python under ' + {venv_dir!r})
+if _sites[0] not in sys.path: sys.path.insert(0, _sites[0])
+_res = dict(site=_sites[0])
 '''
-    return (await _exec_text(self, code)).strip().strip("'\"")
+    res,_ = await self._exec_json(code)
+    return res.site
 
 # %% #113880bf
 def _tar_flags(archive:str)->list: return ['--zstd'] if str(archive).endswith('.zst') else ['-z']
@@ -148,7 +120,7 @@ async def pack_venv(
     timeout:float=600, # Command timeout in seconds
 )->str:
     "Compress `venv_dir` into `archive` on the runtime."
-    await _run_cmd(self, ['tar', *_tar_flags(archive), '-cf', archive, '-C', venv_dir, '.'], timeout=timeout)
+    await self.sh(['tar', *_tar_flags(archive), '-cf', archive, '-C', venv_dir, '.'], timeout=timeout)
     return archive
 
 @patch
@@ -159,9 +131,9 @@ async def unpack_venv(
     timeout:float=600, # Command timeout in seconds
 )->str:
     "Extract `archive` into `dest`, replacing any existing directory at `dest`."
-    await _run_cmd(self, ['rm', '-rf', dest], timeout=timeout)
-    await _run_cmd(self, ['mkdir', '-p', dest], timeout=timeout)
-    await _run_cmd(self, ['tar', *_tar_flags(archive), '-xf', archive, '-C', dest], timeout=timeout)
+    await self.sh(['rm', '-rf', dest], timeout=timeout)
+    await self.sh(['mkdir', '-p', dest], timeout=timeout)
+    await self.sh(['tar', *_tar_flags(archive), '-xf', archive, '-C', dest], timeout=timeout)
     return dest
 
 # %% #ab33e350
@@ -179,7 +151,7 @@ async def save_venv(
     try:
         await self.pack_venv(venv_dir, tmp, timeout=timeout)
         return await self.to_drive(tmp, folder, name=name, create_folder=create_folder)
-    finally: await _run_cmd(self, ['rm', '-f', tmp])
+    finally: await self.sh(['rm', '-f', tmp])
 
 @patch
 async def load_venv(
@@ -196,7 +168,7 @@ async def load_venv(
         pulled = await self.from_drive(folder, remote_dir=stage, names=[name])
         if not pulled: raise FileNotFoundError(f'{name!r} not found in Drive folder {folder!r}')
         return await self.unpack_venv(tmp, dest, timeout=timeout)
-    finally: await _run_cmd(self, ['rm', '-rf', f'/{stage}'])
+    finally: await self.sh(['rm', '-rf', f'/{stage}'])
 
 # %% #6c7fc826
 @patch

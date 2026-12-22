@@ -142,7 +142,7 @@ await rt.load_venv('colab-envs', 'env.tar.gz', '/content/env')
 await rt.restart()
 ```
 
-[`compile_reqs`](https://AnswerDotAI.github.io/fastcolab/envs.html#compile_reqs) resolves versions locally with `uv pip compile` so `rt.install` skips remote resolution and installs through `uv pip install --system`. For stacks that clash with Colab's system packages, `create_venv` and `save_venv` build and archive an isolated virtual environment once on Colab. `load_venv` restores that archive from Google Drive on later runs. Run inside the restored environment with `rt.venv_exec` or add it to the live kernel with `rt.activate_venv`. During rapid iteration, `rt.restart()` or `rt.fresh_kernel()` resets memory while keeping `/content` and installed packages intact.
+[`compile_reqs`](https://AnswerDotAI.github.io/fastcolab/envs.html#compile_reqs) resolves versions locally with `uv pip compile`. `rt.install` feeds those requirements to `uv pip install` on stdin and targets the kernel's Python. For stacks that clash with Colab's system packages, `create_venv` and `save_venv` build and archive an isolated virtual environment once on Colab. `load_venv` restores that archive from Google Drive on later runs. Run inside the restored environment with `rt.venv_exec` or add it to the live kernel with `rt.activate_venv`. During rapid iteration, `rt.restart()` or `rt.fresh_kernel()` resets memory while keeping `/content` and installed packages intact.
 
 ### SSH, `scp`, and `rsync`
 
@@ -166,7 +166,7 @@ Plain `ssh`, `scp`, `rsync`, port forwarding, and Remote-SSH editors then connec
 
 ### Usage, shell commands, directory sync, and one-shot scripts
 
-`fastcolab.extras` also patches operational helpers onto [`Colab`](https://AnswerDotAI.github.io/fastcolab/core.html#colab) and [`ColabRuntime`](https://AnswerDotAI.github.io/fastcolab/core.html#colabruntime) for live credit balance, browser links, shell commands, directory sync, remote script or notebook runners, and bulk cleanup.
+`rt.sh` runs shell commands on any [`ColabRuntime`](https://AnswerDotAI.github.io/fastcolab/core.html#colabruntime). Import `fastcolab.extras` for the live credit balance, browser links, directory sync, remote script or notebook runners, and bulk cleanup.
 
 ```python
 await c.usage()
