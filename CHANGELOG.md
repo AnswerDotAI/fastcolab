@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.5
+
+### Bug Fixes
+
+- Stop failed script runtimes even when keep=True ([#6](https://github.com/AnswerDotAI/fastcolab/pull/6)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.4
 
 ### New Features
