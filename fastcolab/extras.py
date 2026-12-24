@@ -293,26 +293,28 @@ async def run_script(
     args:list=None, # Command-line arguments exposed as `sys.argv[1:]`
     env:dict=None, # Temporary environment variables for the script
     upload:dict=None, # Mapping `{local_path: remote_path}` of files or directories to upload first
-    download:dict=None, # Mapping `{remote_path: local_path}` of files or directories to download after
-    keep:bool=False, # Keep the runtime alive after finishing instead of deleting it?
+    download:dict=None, # Mapping `{remote_path: local_path}` to download after the script. End remote directory names with `/`.
+    keep:bool=False, # Return the running machine as `result.runtime`? If the call raises, stop it anyway.
     check:bool=True, # Raise `RuntimeError` on non-zero exit?
     timeout:float=None, # Execution timeout in seconds
 )->AttrDict:
     "Provision a runtime, run a local script with optional uploads and artifact downloads, and clean up."
     rt = await self.start(hw, high_mem=high_mem)
     try:
-        for lp, rp in (upload or {}).items():
-            p = Path(lp)
-            if p.is_dir(): await rt.upload_dir(p, rp)
-            else: await rt.upload(p, rp)
+        for local, remote in (upload or {}).items():
+            local = Path(local)
+            if local.is_dir(): await rt.upload_dir(local, remote)
+            else: await rt.upload(local, remote)
         res = await rt.run_script(script, args=args, env=env, check=check, timeout=timeout)
-        for rp, lp in (download or {}).items():
-            if rp.endswith('/'): await rt.download_dir(rp.rstrip('/'), lp)
-            else: await rt.download(rp, lp)
-        if keep: res['runtime'] = rt
+        for remote, local in (download or {}).items():
+            if remote.endswith('/'): await rt.download_dir(remote.rstrip('/'), local)
+            else: await rt.download(remote, local)
+        if keep:
+            res['runtime'] = rt
+            rt = None
         return res
     finally:
-        if not keep: await rt.stop()
+        if rt is not None: await rt.stop()
 
 # %% #e0a82e85
 @patch
