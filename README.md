@@ -50,21 +50,19 @@ Colab gives you single-accelerator virtual machines rather than elastic clusters
 
 ### Setup with `gclientid`
 
-You can create an External Google Cloud project with [`gclientid`](https://github.com/AnswerDotAI/gclientid). Projects isolate API quotas per person and work with both personal `@gmail.com` Ultra accounts and Workspace accounts.
+Use the account that holds your Colab or Google AI Ultra credits. Both personal Gmail and Workspace accounts work.
 
-1. Create or update your External project (`gclientid` enables `colaboratory.googleapis.com` and declares the `colaboratory` scope automatically because `COLAB` is in `MAX`):
+Run `gclientid` once to create or update your External project. Each project has its own API quotas. Setup enables the Colab and Drive APIs. The example below uses Drive for file transfers, so request Drive access for this account with `--scopes` (gclientid 0.1.18 or later):
 
 ```sh
 gclientid
+gclientid-auth you@gmail.com --preset colab --scopes https://www.googleapis.com/auth/drive
+export FASTCOLAB_ACCOUNT=you@gmail.com
 ```
 
-2. Authorize the Google account that holds your Colab or Google AI Ultra credits:
+For Colab without Drive, omit `--scopes` and its URL, pass `drive=False` to [`Colab.connect`](https://AnswerDotAI.github.io/fastcolab/core.html#colab.connect) and skip the `from_drive` and `to_drive` calls.
 
-```sh
-gclientid-auth you@gmail.com --preset colab
-```
-
-`gclientid` stores one token per email at `~/.config/gclientid/oauth-token-<email>.json`. Authorizing a personal `@gmail.com` account leaves Workspace tokens untouched. Export `FASTCOLAB_ACCOUNT=you@gmail.com` in your shell.
+`gclientid` stores one token per email at `~/.config/gclientid/oauth-token-<email>.json`. Authorizing a personal Gmail account leaves your Workspace tokens untouched.
 
 ### Setup without `gclientid`
 
