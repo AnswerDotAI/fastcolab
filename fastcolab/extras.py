@@ -8,14 +8,14 @@ Docs: https://AnswerDotAI.github.io/fastcolab/extras.md"""
 __all__ = ['TUNNEL_BASE', 'DEFAULT_EXCLUDES', 'ColabUsage', 'colab_ssh']
 
 # %% #56ec2ad0
-import asyncio, base64, fnmatch, io, json, tarfile, uuid, webbrowser
+import asyncio, fnmatch, io, json, tarfile, uuid, webbrowser
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
 from fastcore.meta import delegates
 from fastcore.nbio import Notebook, read_nb, write_nb
 from fastcore.utils import *
-from jupyasyncclient.ssh import colab_ws_url, setup_ssh
+from jupyasyncclient.ssh import COLAB_HEADERS, COLAB_USER, colab_ws_url, setup_ssh
 from fastgws.auth import refresh_creds
 from jupyasyncclient.http import http_client
 from .core import Colab, ColabRuntime, outs_text
@@ -23,7 +23,6 @@ from .core import Colab, ColabRuntime, outs_text
 # %% #484c7e64
 TUNNEL_BASE = 'https://colab.research.google.com'
 _XSSI_PREFIX = ")]}'\n"
-_CLIENT_AGENT = 'colab-cli'
 
 # %% #eeac54f7
 class ColabUsage(AttrDict):
@@ -49,7 +48,7 @@ async def usage(self:Colab)->ColabUsage:
     "Fetch live compute unit balance, hourly burn rate, and eligible accelerators from `/tun/m/ccu-info`."
     if self.creds is None: raise ValueError('Colab client has no credentials attached')
     if not self.creds.valid: self.creds = await refresh_creds(self.creds)
-    headers = {'Authorization': f'Bearer {self.creds.token}', 'Accept': 'application/json', 'X-Colab-Client-Agent': _CLIENT_AGENT}
+    headers = {'Authorization': f'Bearer {self.creds.token}', 'Accept': 'application/json', **COLAB_HEADERS}
     async with http_client(TUNNEL_BASE, headers=headers, timeout=30) as hc: r = await hc.get('/tun/m/ccu-info', params={'authuser':'0'})
     if r.status_code in (401, 403):
         raise PermissionError(f'/tun/m/ccu-info rejected credentials ({r.status_code}); re-authorize with `gclientid-auth <email> --preset colab` to include `userinfo.email`')
@@ -62,8 +61,7 @@ def _jwt_payload(token:str)->dict:
     "Decode the payload segment of a JWT without signature verification."
     parts = token.split('.')
     if len(parts) < 2: return {}
-    pad = '=' * (-len(parts[1]) % 4)
-    return json.loads(base64.urlsafe_b64decode(parts[1] + pad))
+    return json.loads(b64url_decode(parts[1]))
 
 @patch(as_prop=True)
 def endpoint(self:ColabRuntime)->str:
@@ -96,11 +94,10 @@ def colab_ssh(
     replace:bool=False, # Replace an existing `Host <host>` block in `ssh_config`
 )->str:
     "Register `rt` with `jac-ssh` and add a `Host` entry to `~/.ssh/config` if missing."
-    url = colab_ws_url(rt.url, rt.token) if rt is not None else None
-    hdrs = {'X-Colab-Client-Agent': _CLIENT_AGENT} if rt is not None else None
-    meta = dict(endpoint=rt.endpoint, expire_time=rt.expire_time) if rt is not None else None
-    return setup_ssh(host, url, user='root', identity=identity, headers=hdrs,
-        ssh_config=ssh_config, store=store, replace=replace, meta=meta)
+    opts = dict(user=COLAB_USER, identity=identity, ssh_config=ssh_config, store=store, replace=replace)
+    if rt is not None:
+        opts.update(url=colab_ws_url(rt.url, rt.token), headers=COLAB_HEADERS, meta=dict(endpoint=rt.endpoint, expire_time=rt.expire_time))
+    return setup_ssh(host, **opts)
 
 @patch
 @delegates(colab_ssh, but='rt')
