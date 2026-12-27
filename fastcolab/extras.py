@@ -247,14 +247,22 @@ async def run_script(
     env:dict=None, # Temporary environment variables for the script
     check:bool=True, # Raise `RuntimeError` on unhandled exception or non-zero `SystemExit`?
     timeout:float=None, # Execution timeout in seconds
+    upload:dict=None, # Mapping `{local_path: remote_path}` of files or directories to upload first
+    download:dict=None, # Mapping `{remote_path: local_path}` to download after the script. End remote directory names with `/`.
 )->AttrDict:
     "Run a local Python script on this runtime and return `AttrDict(returncode, text, outputs)`."
+    for local, remote in (upload or {}).items():
+        local = Path(local)
+        if local.is_dir(): await self.upload_dir(local, remote)
+        else: await self.upload(local, remote)
     p = Path(script)
     res, outs = await self._exec_json(_script_payload(p.read_text(), p.name, args, env), timeout, check)
     raw = outs_text(outs)
-    if res is None: return AttrDict(returncode=1, text=raw, outputs=outs)
-    rc, clean = res.returncode, raw.rstrip('\n')
+    rc, clean = (1,raw) if res is None else (res.returncode, raw.rstrip('\n'))
     if check and rc: raise RuntimeError(f'{p.name} exited with code {rc}:\n{clean}'.strip())
+    for remote, local in (download or {}).items():
+        if remote.endswith('/'): await self.download_dir(remote.rstrip('/'), local)
+        else: await self.download(remote, local)
     return AttrDict(returncode=rc, text=clean, outputs=outs)
 
 # %% #6ae689a5
@@ -291,27 +299,12 @@ async def run_script(
     env:dict=None, # Temporary environment variables for the script
     upload:dict=None, # Mapping `{local_path: remote_path}` of files or directories to upload first
     download:dict=None, # Mapping `{remote_path: local_path}` to download after the script. End remote directory names with `/`.
-    keep:bool=False, # Return the running machine as `result.runtime`? If the call raises, stop it anyway.
     check:bool=True, # Raise `RuntimeError` on non-zero exit?
     timeout:float=None, # Execution timeout in seconds
 )->AttrDict:
-    "Provision a runtime, run a local script with optional uploads and artifact downloads, and clean up."
-    rt = await self.start(hw, high_mem=high_mem)
-    try:
-        for local, remote in (upload or {}).items():
-            local = Path(local)
-            if local.is_dir(): await rt.upload_dir(local, remote)
-            else: await rt.upload(local, remote)
-        res = await rt.run_script(script, args=args, env=env, check=check, timeout=timeout)
-        for remote, local in (download or {}).items():
-            if remote.endswith('/'): await rt.download_dir(remote.rstrip('/'), local)
-            else: await rt.download(remote, local)
-        if keep:
-            res['runtime'] = rt
-            rt = None
-        return res
-    finally:
-        if rt is not None: await rt.stop()
+    "Run a local script on a new machine and delete the machine on exit."
+    async with await self.start(hw, high_mem=high_mem) as rt:
+        return await rt.run_script(script, args=args, env=env, upload=upload, download=download, check=check, timeout=timeout)
 
 # %% #e0a82e85
 @patch

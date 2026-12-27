@@ -177,7 +177,7 @@ res = await c.run_script('train.py', hw='g4', download={'content/out.pt': 'out.p
 await c.stop_all()
 ```
 
-`c.usage()` reads your live balance and hourly burn rate from `/tun/m/ccu-info` using your existing OAuth credentials. `rt.browser_url()` opens a live runtime in your browser without allocating a second machine. `rt.upload_dir` and `rt.download_dir` sync folders as a single tarball (skipping `.git`, `__pycache__`, `.venv`, and `node_modules`). `c.run_script` provisions a machine, runs a local Python file with optional uploads and downloads, and deletes the runtime in a `finally` block. `rt.run_nb` executes a local `.ipynb` remotely and writes outputs back.
+`c.usage()` reads your live balance and hourly burn rate from `/tun/m/ccu-info` using your existing OAuth credentials. `rt.browser_url()` opens a live runtime in your browser without allocating a second machine. `rt.upload_dir` and `rt.download_dir` sync folders as a single tarball (skipping `.git`, `__pycache__`, `.venv`, and `node_modules`). `c.run_script` runs a local script on a new machine and deletes the machine on exit. Use `rt.run_script` to reuse a running machine. Both accept `upload` and `download`. `rt.run_nb` executes a local `.ipynb` remotely and writes outputs back.
 
 ## The REST API is all you need
 
