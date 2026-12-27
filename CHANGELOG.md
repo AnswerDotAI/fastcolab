@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.6
+
+### Breaking Changes
+
+- Run scripts with file transfers on existing Colab runtimes ([#7](https://github.com/AnswerDotAI/fastcolab/pull/7)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.5
 
 ### Bug Fixes
