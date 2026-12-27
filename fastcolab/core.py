@@ -462,14 +462,12 @@ async def tail(self:ColabJob)->str:
 @patch
 async def status(self:ColabJob)->tuple[str, int|None]:
     "Return `(state, exit_code)` where `state` is `'running'`, `'done'`, `'failed'`, `'idle'`, or `'gone'`."
-    try:
-        rc = int((await self.rt.download(self.exit_file)).decode().strip())
-        return ('done' if rc == 0 else 'failed'), rc
-    except FileNotFoundError: pass
     resp = await _proxy_get(self.rt, f'/api/kernels/{self.kernel_id}', 30)
-    if resp.status_code == 404: return 'gone', None
-    state = resp.json().get('execution_state', '')
-    return ('running' if state == 'busy' else (state or 'unknown')), None
+    state = 'gone' if resp.status_code == 404 else resp.json().get('execution_state')
+    if state == 'busy': return 'running', None
+    try: rc = int(await self.rt.download(self.exit_file))
+    except FileNotFoundError: return state or 'unknown', None
+    return ('done' if rc == 0 else 'failed'), rc
 
 # %% #67d03210
 @patch
