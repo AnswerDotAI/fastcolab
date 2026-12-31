@@ -177,7 +177,7 @@ async def restart(
     timeout:float=60, # Timeout in seconds waiting for the restarted kernel
 )->None:
     "Restart `rt`'s default Jupyter kernel without destroying the runtime or `/content`."
-    if self._kc is None or not self._kc.channels_running:
+    if self._kc is None:
         self._kc = await self.kernel(timeout=timeout)
         return
     await self._kc.restart_kernel()
