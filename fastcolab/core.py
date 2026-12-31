@@ -220,7 +220,7 @@ async def exec(
     timeout:float=None, # Execution timeout in seconds (`None` waits indefinitely)
 )->list:
     "Execute `code` on `rt`'s persistent kernel and return nbformat outputs."
-    if self._kc is None or not self._kc.channels_running: self._kc = await self.kernel()
+    if self._kc is None: self._kc = await self.kernel()
     return await self._kc.exec_outs(code, timeout=timeout)
 
 # %% #eb143937
@@ -439,9 +439,7 @@ async def launch(
     log_rel, exit_rel = _clean_path(log), _clean_path(exit_file)
     fc = self.files()
     for p in (log_rel, exit_rel): await _ensure_parent_dirs(fc, p)
-    for p in (log_rel, exit_rel):
-        try: await fc.delete(p)
-        except APIError: pass
+    for p in (log_rel, exit_rel): await fc.delete(p, missing_ok=True)
     kc = await self.kernel()
     gen = kc.run(_job_wrapper(code, '/' + log_rel, '/' + exit_rel))
     try:
