@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.7
+
+### Bug Fixes
+
+- Reconnect to the same Colab kernel after a dropped connection ([#8](https://github.com/AnswerDotAI/fastcolab/pull/8)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.6
 
 ### Breaking Changes
